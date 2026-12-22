@@ -1,119 +1,167 @@
-const buffer = new ArrayBuffer(8);
-const view = new DataView(buffer);
-const MASK_52 = (1n << 52n) - 1n;
-const ROUND_GUARD = 0xfn;
-const KEEP_MASK = (1n << 48n) - 1n;
+// Exact decimal arithmetic on BigInt rationals. Derivation: EXACT-ARITHMETIC.md.
+// Operand strings are the only source of input values; no binary floating point.
 
-function toBigInt(value) {
-  view.setFloat64(0, value, false);
-  const hi = BigInt(view.getUint32(0, false));
-  const lo = BigInt(view.getUint32(4, false));
-  return (hi << 32n) | lo;
+export const DISPLAY_PLACES = 12;
+export const TRACE_BUDGET = 120;
+
+export function powerOfTen(k) {
+  return 10n ** BigInt(k);
 }
 
-function fromBigInt(bits) {
-  const hi = Number((bits >> 32n) & 0xffffffffn);
-  const lo = Number(bits & 0xffffffffn);
-  view.setUint32(0, hi, false);
-  view.setUint32(4, lo, false);
-  return view.getFloat64(0, false);
+function gcd(a, b) {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) [x, y] = [y, x % y];
+  return x;
 }
 
-export function roundTo48Bits(value) {
-  if (!Number.isFinite(value)) return value;
-  let bits = toBigInt(value);
-  const sign = bits >> 63n;
-  let exponent = (bits >> 52n) & 0x7ffn;
-  let mantissa = bits & MASK_52;
+export function reduce(n, d) {
+  if (d === 0n) throw new RangeError('zero denominator');
+  const g = gcd(n, d);
+  const sign = d < 0n ? -1n : 1n;
+  return { n: (sign * n) / g, d: (sign * d) / g };
+}
 
-  // Leave NaN/Infinity/Subnormal untouched
-  if (exponent === 0x7ffn || exponent === 0n) {
-    return value;
+// Returns the reduced pair of a decimal string, or null while it has no digit
+// yet ('-', '.', '-.') or is otherwise not a decimal. A blank operand reads as
+// 0, which is what every calculator shows for it.
+export function parseDecimal(str) {
+  if (str === '') return { n: 0n, d: 1n };
+  const match = /^(-?)(\d*)(?:\.(\d*))?$/.exec(str);
+  if (!match) return null;
+  const [, sign, whole, fraction = ''] = match;
+  if (whole === '' && fraction === '') return null;
+  const magnitude = BigInt(whole + fraction);
+  return reduce(sign ? -magnitude : magnitude, powerOfTen(fraction.length));
+}
+
+function decimalText(negative, m, places) {
+  let digits = m.toString();
+  if (places > 0) {
+    digits = digits.padStart(places + 1, '0');
+    const fraction = digits.slice(-places).replace(/0+$/, '');
+    digits = digits.slice(0, -places) + (fraction ? '.' + fraction : '');
   }
+  return negative && m !== 0n ? '-' + digits : digits;
+}
 
-  const keep = mantissa >> 4n;
-  const discarded = mantissa & ROUND_GUARD;
-  let rounded = keep;
+// 12 places, or 12 significant digits for 0 < |n/d| < 10^-6.
+export function displayPlaces(n, d) {
+  const N = n < 0n ? -n : n;
+  if (N === 0n || N * 1000000n >= d) return DISPLAY_PLACES;
+  let k = 0;
+  for (let scaled = N; scaled < d; scaled *= 10n) k += 1;
+  return k + DISPLAY_PLACES - 1;
+}
 
-  const HALF = 0x8n;
-  if (discarded > HALF || (discarded === HALF && (keep & 1n) === 1n)) {
-    rounded = keep + 1n;
-    if (rounded >> 48n) {
-      // Carry spilled out; renormalise by bumping exponent
-      rounded &= KEEP_MASK;
-      exponent += 1n;
-      if (exponent >= 0x7ffn) {
-        return sign === 0n ? Infinity : -Infinity;
-      }
+// Round n/d (d > 0) to `places` decimals, ties to even, with its certificate.
+export function roundRational(n, d, places) {
+  const negative = n < 0n;
+  const magnitude = negative ? -n : n;
+  const scaled = powerOfTen(places) * magnitude;
+  const quotient = scaled / d;
+  const remainder = scaled % d;
+  const half = quotient / 2n;
+  const parity = quotient % 2n;
+  const twice = remainder + remainder;
+  const up = twice > d || (twice === d && parity === 1n);
+  const rounded = up ? quotient + 1n : quotient;
+  return {
+    numerator: n,
+    denominator: d,
+    places,
+    negative,
+    magnitude,
+    quotient,
+    remainder,
+    half,
+    parity,
+    up,
+    rounded,
+    exact: remainder === 0n,
+    text: decimalText(negative, rounded, places),
+  };
+}
+
+// d = 2^twos * 5^fives * core with gcd(core, 10) = 1.
+export function classifyDenominator(d) {
+  let core = d;
+  let twos = 0;
+  let fives = 0;
+  while (core % 2n === 0n) {
+    core /= 2n;
+    twos += 1;
+  }
+  while (core % 5n === 0n) {
+    core /= 5n;
+    fives += 1;
+  }
+  return { twos, fives, core, terminates: core === 1n, preperiod: Math.max(twos, fives) };
+}
+
+// Long division of |n|/d, at most `budget` fractional digits.
+// status: 'terminates', 'repeats' (digits from cycleStart on recur) or
+// 'truncated' (a certified prefix; no cycle found within the budget).
+export function longDivision(n, d, budget = TRACE_BUDGET) {
+  const magnitude = n < 0n ? -n : n;
+  let r = magnitude % d;
+  const trace = {
+    negative: n < 0n,
+    magnitude,
+    denominator: d,
+    integerPart: magnitude / d,
+    remainders: [r],
+    digits: [],
+    status: 'truncated',
+    cycleStart: null,
+  };
+  const seen = new Map();
+  for (;;) {
+    if (r === 0n) {
+      trace.status = 'terminates';
+      break;
     }
+    if (seen.has(r)) {
+      trace.status = 'repeats';
+      trace.cycleStart = seen.get(r);
+      break;
+    }
+    if (trace.digits.length >= budget) break;
+    seen.set(r, trace.digits.length);
+    const t = 10n * r;
+    r = t % d;
+    trace.digits.push(t / d);
+    trace.remainders.push(r);
   }
-
-  mantissa = (rounded << 4n) & MASK_52;
-  bits = (sign << 63n) | (exponent << 52n) | mantissa;
-  return fromBigInt(bits);
+  return trace;
 }
 
-export function formatRounded(value) {
-  const rounded = roundTo48Bits(value);
-  if (!Number.isFinite(rounded)) {
-    return '—';
-  }
-  const abs = Math.abs(rounded);
-  let text;
-  if (abs >= 1e12 || (abs > 0 && abs < 1e-6)) {
-    text = rounded.toPrecision(12);
-  } else {
-    text = rounded.toFixed(12);
-  }
-  if (text.includes('e') || text.includes('E')) {
-    return text;
-  }
-  if (text.includes('.')) {
-    while (text.endsWith('0')) text = text.slice(0, -1);
-    if (text.endsWith('.')) text = text.slice(0, -1);
-  }
-  if (text === '-0') return '0';
-  return text;
-}
+const OPERATIONS = {
+  '+': (a, b) => reduce(a.n * b.d + b.n * a.d, a.d * b.d),
+  '\u2212': (a, b) => reduce(a.n * b.d - b.n * a.d, a.d * b.d),
+  '\u00d7': (a, b) => reduce(a.n * b.n, a.d * b.d),
+  ':': (a, b) => (b.n === 0n ? null : reduce(a.n * b.d, a.d * b.n)),
+};
 
-export function truncateTo48Bits(value) {
-  return roundTo48Bits(value);
-}
-
-export function formatTruncated(value) {
-  return formatRounded(value);
-}
-
-export function evaluateBinaryOperation(op, A, B) {
-  if (!Number.isFinite(A) || !Number.isFinite(B)) {
-    return { value: NaN, text: '—' };
-  }
-
-  let result;
-  switch (op) {
-    case '+':
-      result = A + B;
-      break;
-    case '\u2212':
-      result = A - B;
-      break;
-    case '\u00d7':
-      result = A * B;
-      break;
-    case ':':
-      if (B === 0) {
-        return { value: NaN, text: '—' };
-      }
-      result = A / B;
-      break;
-    default:
-      return { value: NaN, text: '—' };
-  }
-
-  if (!Number.isFinite(result)) {
-    return { value: NaN, text: '—' };
-  }
-
-  const rounded = roundTo48Bits(result);
-  return { value: rounded, text: formatRounded(rounded) };
+// The result object shared by all calculators.
+// state: 'ok' | 'incomplete' | 'div-zero' | 'unknown-op'.
+export function evaluateBinaryOperation(op, aStr, bStr) {
+  const operands = { op, a: aStr, b: bStr };
+  const fail = (state) => ({ ...operands, state, text: '\u2014' });
+  if (!Object.hasOwn(OPERATIONS, op)) return fail('unknown-op');
+  const a = parseDecimal(aStr);
+  const b = parseDecimal(bStr);
+  if (!a || !b) return fail('incomplete');
+  const value = OPERATIONS[op](a, b);
+  if (!value) return fail('div-zero');
+  const certificate = roundRational(value.n, value.d, displayPlaces(value.n, value.d));
+  return {
+    ...operands,
+    state: 'ok',
+    value,
+    exact: certificate.exact,
+    certificate,
+    text: certificate.text,
+    trace: (budget) => longDivision(value.n, value.d, budget),
+  };
 }

@@ -2,6 +2,10 @@
 
 A set of themed, kid-friendly HTML calculators that can be shared as single-file downloads. Each variant uses a shared template system so common chrome lives in one place while individual layouts remain easy to tweak.
 
+All layouts compute with exact decimal (BigInt rational) arithmetic and can explain each displayed result: see [EXACT-ARITHMETIC.md](EXACT-ARITHMETIC.md). The mathematics there (round-half-even, termination and period of decimal expansions, long division) is standard; what is new in this repository is the shared result object, its certificate checker and the on-demand explanation. The text and code are unreviewed, and no claim is made about learning effects. The GitHub Pages copies in `docs/` have not been rebuilt and still use the earlier floating-point arithmetic.
+
+Run the arithmetic tests with `npm test` (Node 20 or later, no dependencies needed).
+
 ## Project layout
 
 ```
@@ -55,7 +59,7 @@ To expose the fresh builds under `docs/` (for GitHub Pages deployment), run the 
 make publish-docs
 ```
 
-This copies the generated `dist/*.html` files into `docs/` so they can reuse the shared icons, manifest, and service worker already checked in there.
+This copies the generated `dist/*.html` files into `docs/`, where they reuse the shared icons, manifest and service worker. Titles, descriptions and other search metadata already present in a published page are kept, and the service worker gets a new cache name when `round.html` changes.
 
 Each file is self-contained and ready for offline distribution.
 

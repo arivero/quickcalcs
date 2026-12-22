@@ -1,9 +1,11 @@
 import { evaluateBinaryOperation } from '../shared/precision.js';
 import { OPS as SHARED_OPS } from '../shared/ops.js';
+import { mountExplanation } from '../shared/explain.js';
 
 ;(() => {
     const cv = document.getElementById('cv');
     const ctx = cv.getContext('2d');
+    const explain = mountExplanation();
 
     // --- State ---
     let aStr = "";   // operand A (can be negative & decimal)
@@ -135,7 +137,7 @@ import { OPS as SHARED_OPS } from '../shared/ops.js';
       ctx.font = vf + 'px system-ui, -apple-system, Segoe UI, Roboto';
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
-      ctx.fillText(value.length ? value : ' ', box.x + box.w/2, box.y + box.h/2 + 2);
+      ctx.fillText(value.length ? value : ' ', box.x + box.w/2, box.y + box.h/2 + 2, box.w - 12);
     }
 
     function drawResult(box, resultText) {
@@ -158,7 +160,7 @@ import { OPS as SHARED_OPS } from '../shared/ops.js';
       ctx.font = rf + 'px system-ui, -apple-system, Segoe UI, Roboto';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(resultText, box.x + box.w/2, box.y + box.h*0.62);
+      ctx.fillText(resultText, box.x + box.w/2, box.y + box.h*0.62, box.w - 24);
     }
 
     function drawWheel() {
@@ -256,8 +258,9 @@ import { OPS as SHARED_OPS } from '../shared/ops.js';
     }
 
     function computeResult() {
-      const { text } = evaluateBinaryOperation(OPS[opIndex], Number(aStr), Number(bStr));
-      return text;
+      const result = evaluateBinaryOperation(OPS[opIndex], aStr, bStr);
+      explain(result);
+      return result.text;
     }
 
     function normalizeZeros(s) {

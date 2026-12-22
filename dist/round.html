@@ -291,102 +291,147 @@
 
   <script type="module">
   // src/variants/shared/precision.js
-var buffer = new ArrayBuffer(8);
-var view = new DataView(buffer);
-var MASK_52 = (1n << 52n) - 1n;
-var ROUND_GUARD = 0xfn;
-var KEEP_MASK = (1n << 48n) - 1n;
-function toBigInt(value) {
-  view.setFloat64(0, value, false);
-  const hi = BigInt(view.getUint32(0, false));
-  const lo = BigInt(view.getUint32(4, false));
-  return hi << 32n | lo;
+var DISPLAY_PLACES = 12;
+var TRACE_BUDGET = 120;
+function powerOfTen(k) {
+  return 10n ** BigInt(k);
 }
-function fromBigInt(bits) {
-  const hi = Number(bits >> 32n & 0xffffffffn);
-  const lo = Number(bits & 0xffffffffn);
-  view.setUint32(0, hi, false);
-  view.setUint32(4, lo, false);
-  return view.getFloat64(0, false);
+function gcd(a, b) {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) [x, y] = [y, x % y];
+  return x;
 }
-function roundTo48Bits(value) {
-  if (!Number.isFinite(value)) return value;
-  let bits = toBigInt(value);
-  const sign = bits >> 63n;
-  let exponent = bits >> 52n & 0x7ffn;
-  let mantissa = bits & MASK_52;
-  if (exponent === 0x7ffn || exponent === 0n) {
-    return value;
+function reduce(n, d) {
+  if (d === 0n) throw new RangeError("zero denominator");
+  const g = gcd(n, d);
+  const sign = d < 0n ? -1n : 1n;
+  return { n: sign * n / g, d: sign * d / g };
+}
+function parseDecimal(str) {
+  if (str === "") return { n: 0n, d: 1n };
+  const match = /^(-?)(\d*)(?:\.(\d*))?$/.exec(str);
+  if (!match) return null;
+  const [, sign, whole, fraction2 = ""] = match;
+  if (whole === "" && fraction2 === "") return null;
+  const magnitude = BigInt(whole + fraction2);
+  return reduce(sign ? -magnitude : magnitude, powerOfTen(fraction2.length));
+}
+function decimalText(negative, m, places) {
+  let digits = m.toString();
+  if (places > 0) {
+    digits = digits.padStart(places + 1, "0");
+    const fraction2 = digits.slice(-places).replace(/0+$/, "");
+    digits = digits.slice(0, -places) + (fraction2 ? "." + fraction2 : "");
   }
-  const keep = mantissa >> 4n;
-  const discarded = mantissa & ROUND_GUARD;
-  let rounded = keep;
-  const HALF = 0x8n;
-  if (discarded > HALF || discarded === HALF && (keep & 1n) === 1n) {
-    rounded = keep + 1n;
-    if (rounded >> 48n) {
-      rounded &= KEEP_MASK;
-      exponent += 1n;
-      if (exponent >= 0x7ffn) {
-        return sign === 0n ? Infinity : -Infinity;
-      }
+  return negative && m !== 0n ? "-" + digits : digits;
+}
+function displayPlaces(n, d) {
+  const N = n < 0n ? -n : n;
+  if (N === 0n || N * 1000000n >= d) return DISPLAY_PLACES;
+  let k = 0;
+  for (let scaled = N; scaled < d; scaled *= 10n) k += 1;
+  return k + DISPLAY_PLACES - 1;
+}
+function roundRational(n, d, places) {
+  const negative = n < 0n;
+  const magnitude = negative ? -n : n;
+  const scaled = powerOfTen(places) * magnitude;
+  const quotient = scaled / d;
+  const remainder = scaled % d;
+  const half = quotient / 2n;
+  const parity = quotient % 2n;
+  const twice = remainder + remainder;
+  const up = twice > d || twice === d && parity === 1n;
+  const rounded = up ? quotient + 1n : quotient;
+  return {
+    numerator: n,
+    denominator: d,
+    places,
+    negative,
+    magnitude,
+    quotient,
+    remainder,
+    half,
+    parity,
+    up,
+    rounded,
+    exact: remainder === 0n,
+    text: decimalText(negative, rounded, places)
+  };
+}
+function classifyDenominator(d) {
+  let core = d;
+  let twos = 0;
+  let fives = 0;
+  while (core % 2n === 0n) {
+    core /= 2n;
+    twos += 1;
+  }
+  while (core % 5n === 0n) {
+    core /= 5n;
+    fives += 1;
+  }
+  return { twos, fives, core, terminates: core === 1n, preperiod: Math.max(twos, fives) };
+}
+function longDivision(n, d, budget = TRACE_BUDGET) {
+  const magnitude = n < 0n ? -n : n;
+  let r = magnitude % d;
+  const trace = {
+    negative: n < 0n,
+    magnitude,
+    denominator: d,
+    integerPart: magnitude / d,
+    remainders: [r],
+    digits: [],
+    status: "truncated",
+    cycleStart: null
+  };
+  const seen = /* @__PURE__ */ new Map();
+  for (; ; ) {
+    if (r === 0n) {
+      trace.status = "terminates";
+      break;
     }
+    if (seen.has(r)) {
+      trace.status = "repeats";
+      trace.cycleStart = seen.get(r);
+      break;
+    }
+    if (trace.digits.length >= budget) break;
+    seen.set(r, trace.digits.length);
+    const t = 10n * r;
+    r = t % d;
+    trace.digits.push(t / d);
+    trace.remainders.push(r);
   }
-  mantissa = rounded << 4n & MASK_52;
-  bits = sign << 63n | exponent << 52n | mantissa;
-  return fromBigInt(bits);
+  return trace;
 }
-function formatRounded(value) {
-  const rounded = roundTo48Bits(value);
-  if (!Number.isFinite(rounded)) {
-    return "\u2014";
-  }
-  const abs = Math.abs(rounded);
-  let text;
-  if (abs >= 1e12 || abs > 0 && abs < 1e-6) {
-    text = rounded.toPrecision(12);
-  } else {
-    text = rounded.toFixed(12);
-  }
-  if (text.includes("e") || text.includes("E")) {
-    return text;
-  }
-  if (text.includes(".")) {
-    while (text.endsWith("0")) text = text.slice(0, -1);
-    if (text.endsWith(".")) text = text.slice(0, -1);
-  }
-  if (text === "-0") return "0";
-  return text;
-}
-function evaluateBinaryOperation(op, A, B) {
-  if (!Number.isFinite(A) || !Number.isFinite(B)) {
-    return { value: NaN, text: "\u2014" };
-  }
-  let result;
-  switch (op) {
-    case "+":
-      result = A + B;
-      break;
-    case "\u2212":
-      result = A - B;
-      break;
-    case "\xD7":
-      result = A * B;
-      break;
-    case ":":
-      if (B === 0) {
-        return { value: NaN, text: "\u2014" };
-      }
-      result = A / B;
-      break;
-    default:
-      return { value: NaN, text: "\u2014" };
-  }
-  if (!Number.isFinite(result)) {
-    return { value: NaN, text: "\u2014" };
-  }
-  const rounded = roundTo48Bits(result);
-  return { value: rounded, text: formatRounded(rounded) };
+var OPERATIONS = {
+  "+": (a, b) => reduce(a.n * b.d + b.n * a.d, a.d * b.d),
+  "\u2212": (a, b) => reduce(a.n * b.d - b.n * a.d, a.d * b.d),
+  "\xD7": (a, b) => reduce(a.n * b.n, a.d * b.d),
+  ":": (a, b) => b.n === 0n ? null : reduce(a.n * b.d, a.d * b.n)
+};
+function evaluateBinaryOperation(op, aStr, bStr) {
+  const operands = { op, a: aStr, b: bStr };
+  const fail = (state2) => ({ ...operands, state: state2, text: "\u2014" });
+  if (!Object.hasOwn(OPERATIONS, op)) return fail("unknown-op");
+  const a = parseDecimal(aStr);
+  const b = parseDecimal(bStr);
+  if (!a || !b) return fail("incomplete");
+  const value = OPERATIONS[op](a, b);
+  if (!value) return fail("div-zero");
+  const certificate = roundRational(value.n, value.d, displayPlaces(value.n, value.d));
+  return {
+    ...operands,
+    state: "ok",
+    value,
+    exact: certificate.exact,
+    certificate,
+    text: certificate.text,
+    trace: (budget) => longDivision(value.n, value.d, budget)
+  };
 }
 
 // src/variants/shared/digits.js
@@ -490,6 +535,235 @@ function createLockManager(initialTarget = "A") {
   };
 }
 
+// src/variants/shared/checker.js
+var DIGIT = {
+  0: 0n,
+  1: 1n,
+  2: 2n,
+  3: 3n,
+  4: 4n,
+  5: 5n,
+  6: 6n,
+  7: 7n,
+  8: 8n,
+  9: 9n
+};
+function readDecimal(text) {
+  let digits = 0n;
+  let scale = 1n;
+  let places = 0;
+  let negative = false;
+  let dot = false;
+  let count2 = 0;
+  let index = 0;
+  for (const ch of text) {
+    if (ch === "-" && index === 0) negative = true;
+    else if (ch === "." && !dot) dot = true;
+    else if (Object.hasOwn(DIGIT, ch)) {
+      digits = digits * 10n + DIGIT[ch];
+      count2 += 1;
+      if (dot) {
+        scale = scale * 10n;
+        places += 1;
+      }
+    } else return null;
+    index += 1;
+  }
+  if (count2 === 0 && text !== "") return null;
+  return { plus: negative ? 0n : digits, minus: negative ? digits : 0n, scale, places };
+}
+function checkOperation(op, aText, bText, value) {
+  const a = readDecimal(aText);
+  const b = readDecimal(bText);
+  const { n, d } = value;
+  if (!a || !b || !(d > 0n)) return false;
+  const ab = a.scale * b.scale;
+  switch (op) {
+    case "+":
+      return n * ab + d * (a.minus * b.scale + b.minus * a.scale) === d * (a.plus * b.scale + b.plus * a.scale);
+    case "\u2212":
+      return n * ab + d * (a.minus * b.scale + b.plus * a.scale) === d * (a.plus * b.scale + b.minus * a.scale);
+    case "\xD7":
+      return n * ab + d * (a.plus * b.minus + a.minus * b.plus) === d * (a.plus * b.plus + a.minus * b.minus);
+    case ":":
+      return b.plus !== b.minus && n * a.scale * b.plus + d * b.scale * a.minus === d * b.scale * a.plus + n * a.scale * b.minus;
+    default:
+      return false;
+  }
+}
+function checkCertificate(c) {
+  const { numerator: n, denominator: d, magnitude: N, quotient: q, remainder: r } = c;
+  if (!(d > 0n && N >= 0n && q >= 0n && r >= 0n && r < d)) return false;
+  if (c.negative ? !(n < 0n && n + N === 0n) : n !== N) return false;
+  let scale = 1n;
+  for (let k = 0; k < c.places; k += 1) scale = scale * 10n;
+  if (scale * N !== d * q + r) return false;
+  if (!(c.half >= 0n && (c.parity === 0n || c.parity === 1n))) return false;
+  if (q !== c.half + c.half + c.parity) return false;
+  const twice = r + r;
+  const up = twice > d || twice === d && c.parity === 1n;
+  if (c.up !== up || c.rounded !== (up ? q + 1n : q)) return false;
+  if (c.exact !== (r === 0n)) return false;
+  const shown = readDecimal(c.text);
+  if (!shown || c.text === "" || shown.places > c.places) return false;
+  let digits = shown.plus + shown.minus;
+  for (let k = shown.places; k < c.places; k += 1) digits = digits * 10n;
+  if (digits !== c.rounded) return false;
+  return c.text[0] === "-" === (c.negative && c.rounded > 0n);
+}
+function checkTrace(t) {
+  const { magnitude: N, denominator: d, integerPart, remainders, digits } = t;
+  const steps = digits.length;
+  if (!(d > 0n && integerPart >= 0n) || remainders.length !== steps + 1) return false;
+  if (!(remainders[0] >= 0n && remainders[0] < d)) return false;
+  if (d * integerPart + remainders[0] !== N) return false;
+  const seen = /* @__PURE__ */ new Set();
+  for (let j = 0; j < steps; j += 1) {
+    const r = remainders[j];
+    const c = digits[j];
+    const next = remainders[j + 1];
+    if (r === 0n || seen.has(r)) return false;
+    seen.add(r);
+    if (!(c >= 0n && c <= 9n && next >= 0n && next < d)) return false;
+    if (10n * r !== d * c + next) return false;
+  }
+  const last = remainders[steps];
+  switch (t.status) {
+    case "terminates":
+      return last === 0n;
+    case "repeats":
+      return t.cycleStart >= 0 && t.cycleStart < steps && last === remainders[t.cycleStart];
+    case "truncated":
+      return last !== 0n && !seen.has(last);
+    default:
+      return false;
+  }
+}
+
+// src/variants/shared/explain.js
+var SHOWN_STEPS = 24;
+function count(k, noun) {
+  return `${k} ${noun}${k === 1 ? "" : "s"}`;
+}
+function fraction(n, d) {
+  return d === 1n ? `${n}` : `${n}/${d}`;
+}
+function statusLabel(result) {
+  if (result.state === "ok") return result.exact ? "exact" : "rounded";
+  if (result.state === "div-zero") return "division by zero";
+  if (result.state === "incomplete") return "incomplete number";
+  return "no result";
+}
+function describeResult(result, budget = TRACE_BUDGET) {
+  const label = statusLabel(result);
+  if (result.state !== "ok") return { label, lines: [], expansion: null, steps: [] };
+  const c = result.certificate;
+  const { n, d } = result.value;
+  const trace = result.trace(budget);
+  const kind = classifyDenominator(d);
+  const twice = c.remainder + c.remainder;
+  let tie = `2r < d, so q stays`;
+  if (twice > d) tie = `2r > d, so q goes up by 1`;
+  else if (twice === d) tie = `2r = d (a tie): q is ${c.parity ? "odd, so it goes up by 1" : "even, so it stays"}`;
+  const lines = [
+    `Exact value: ${fraction(n, d)}`,
+    `10^${c.places} \xD7 ${c.magnitude} = ${d} \xD7 ${c.quotient} + ${c.remainder}`,
+    `Here ${d} is the denominator d, ${c.quotient} the quotient q and ${c.remainder} the remainder r${c.negative ? "; the sign is attached after rounding" : ""}.`,
+    c.exact ? `r = 0, so ${result.text} is exact.` : `${tie}. Shown: ${result.text}, within half a unit of decimal place ${c.places}.`
+  ];
+  if (trace.status === "terminates") {
+    lines.push(`The decimal terminates after ${count(trace.digits.length, "place")}.`);
+  } else if (trace.status === "repeats") {
+    lines.push(`The decimal repeats: ${count(trace.cycleStart, "digit")} before the cycle, period ${trace.digits.length - trace.cycleStart}.`);
+  } else if (kind.terminates) {
+    lines.push(`The decimal terminates after ${count(kind.preperiod, "place")}; the first ${trace.digits.length} are shown.`);
+  } else {
+    lines.push(`The decimal repeats, but the cycle is not determined within ${trace.digits.length} digits. The digits shown are a correct prefix.`);
+  }
+  const cycleStart = trace.status === "repeats" ? trace.cycleStart : trace.digits.length;
+  const expansion = {
+    head: `${trace.negative ? "-" : ""}${trace.integerPart}` + (trace.digits.length ? "." + trace.digits.slice(0, cycleStart).join("") : ""),
+    cycle: trace.digits.slice(cycleStart).join(""),
+    open: trace.status === "truncated"
+  };
+  const steps = [`${trace.magnitude} = ${d} \xD7 ${trace.integerPart} + ${trace.remainders[0]}`];
+  trace.digits.slice(0, SHOWN_STEPS).forEach((digit, j) => {
+    steps.push(`10 \xD7 ${trace.remainders[j]} = ${d} \xD7 ${digit} + ${trace.remainders[j + 1]}`);
+  });
+  if (trace.digits.length > SHOWN_STEPS) {
+    steps.push(`\u2026 ${trace.digits.length - SHOWN_STEPS} more steps`);
+  }
+  const sameFraction = c.numerator === n && c.denominator === d && trace.magnitude === c.magnitude && trace.denominator === d;
+  const verified = sameFraction && checkOperation(result.op, result.a, result.b, result.value) && checkCertificate(c) && checkTrace(trace);
+  lines.push(verified ? "Certificate check: passed." : "Certificate check: FAILED.");
+  return { label, lines, expansion, steps };
+}
+var CSS = `
+[data-result], [data-result-value], [data-field-value], [data-expression-value] {
+  overflow-wrap: anywhere; }
+.xq { font: 12px/1.45 system-ui, sans-serif; text-align: center; }
+.xq summary { cursor: pointer; display: inline-block; list-style: none; padding: 2px 10px;
+  border: 1px solid rgba(255,255,255,0.25); border-radius: 999px; color: #98a2b3; }
+.xq-panel { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 100; max-height: 55vh;
+  overflow: auto; margin: 0 auto; max-width: 560px; padding: 10px 14px; text-align: left;
+  background: #0b1222; color: #eaf2ff; border: 1px solid rgba(255,255,255,0.3);
+  border-radius: 14px; overflow-wrap: anywhere; user-select: text; }
+.xq-panel p { margin: 4px 0; }
+.xq-cycle { text-decoration: overline; }
+.xq-steps { font-family: ui-monospace, monospace; }
+.xq-floating { position: fixed; top: 8px; right: 8px; z-index: 100; }
+`;
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== void 0) node.textContent = text;
+  return node;
+}
+function mountExplanation(container) {
+  if (typeof document === "undefined" || !document.head) return () => {
+  };
+  document.head.appendChild(element("style", "", CSS));
+  const details = element("details", container ? "xq" : "xq xq-floating");
+  const summary = element("summary");
+  const panel = element("div", "xq-panel");
+  details.append(summary, panel);
+  (container ?? document.body).appendChild(details);
+  ["click", "pointerdown"].forEach((type) => {
+    details.addEventListener(type, (event) => event.stopPropagation());
+  });
+  let current = null;
+  function fill() {
+    panel.textContent = "";
+    if (!details.open || !current) return;
+    const info = describeResult(current);
+    const close = element("button", "", "Close");
+    close.type = "button";
+    close.addEventListener("click", (event) => {
+      event.preventDefault();
+      details.open = false;
+    });
+    panel.appendChild(close);
+    if (info.expansion) {
+      const p = element("p", "", info.expansion.head);
+      if (info.expansion.cycle && !info.expansion.open) {
+        p.appendChild(element("span", "xq-cycle", info.expansion.cycle));
+      }
+      if (info.expansion.open) p.append("\u2026");
+      panel.appendChild(p);
+    }
+    if (!info.lines.length) panel.appendChild(element("p", "", info.label));
+    info.lines.forEach((line) => panel.appendChild(element("p", "", line)));
+    info.steps.forEach((step) => panel.appendChild(element("div", "xq-steps", step)));
+  }
+  details.addEventListener("toggle", fill);
+  return function update(result) {
+    const same = current && current.op === result.op && current.a === result.a && current.b === result.b;
+    current = result;
+    summary.textContent = `${statusLabel(result)} \xB7 explain`;
+    if (!same) fill();
+  };
+}
+
 // src/variants/round/index.js
 var OPS2 = OPS;
 var state = {
@@ -524,6 +798,7 @@ var els = {
     reset: document.querySelector('[data-action="reset"]')
   }
 };
+var explain = mountExplanation(els.result?.parentElement);
 var swiping = false;
 var lastHot = null;
 var flipArmed = false;
@@ -534,10 +809,6 @@ function setCurrentStr(value) {
   if (lock.getActive() === "A") state.a = value;
   else state.b = value;
 }
-function toNum(str) {
-  if (str === "" || str === "-" || str === "." || str === "-.") return 0;
-  return Number(str);
-}
 function render() {
   lock.enforce();
   const op = OPS2[state.opIndex];
@@ -547,8 +818,9 @@ function render() {
   els.expr.B.textContent = state.b;
   els.expr.op.textContent = op;
   els.opWheel.display.textContent = op;
-  const { text } = evaluateBinaryOperation(op, toNum(state.a), toNum(state.b));
-  els.result.textContent = text;
+  const result = evaluateBinaryOperation(op, state.a, state.b);
+  els.result.textContent = result.text;
+  explain(result);
   els.fields.A.classList.toggle("is-active", lock.getActive() === "A");
   els.fields.B.classList.toggle("is-active", lock.getActive() === "B");
   els.fields.A.classList.toggle("is-locked", lock.isLocked("A"));

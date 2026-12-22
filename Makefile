@@ -14,6 +14,7 @@ TEMPLATE_landscape := variants/shared/templates/base-landscape.html
 
 COMMON_TEMPLATES := $(wildcard variants/shared/templates/*.html)
 COMMON_FRAGMENTS := $(wildcard variants/shared/fragments/*.html)
+SHARED_JS := $(wildcard src/variants/shared/*.js)
 
 # Toggle test harness with `WITH_TESTS=1 make`
 WITH_TESTS ?=
@@ -64,7 +65,7 @@ all: $(DIST)
 
 # Macro to generate build rules per variant
 define BUILD_RULE
-dist/$(1).html: $$(ENTRY_$(1)) $$(HEAD_$(1)) $$(BODY_$(1)) $$(COMMON_TEMPLATES) $$(COMMON_FRAGMENTS) Makefile
+dist/$(1).html: $$(ENTRY_$(1)) $$(HEAD_$(1)) $$(BODY_$(1)) $$(COMMON_TEMPLATES) $$(COMMON_FRAGMENTS) $$(SHARED_JS) Makefile
 	@set -e; \
 	mkdir -p dist "$(TMP)"; \
 	SCRIPT_TMP="$(TMP)/bundle-$(1).$$.js"; \
@@ -98,5 +99,5 @@ clean:
 
 .PHONY: publish-docs
 publish-docs: all
-	@echo "Copying dist/*.html to docs/ (ensure docs assets like icons manifest exist)"
-	cp dist/*.html docs/
+	@echo "Copying dist/*.html to docs/, keeping the search metadata of the published pages"
+	node scripts/publish-docs.mjs docs

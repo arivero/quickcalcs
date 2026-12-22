@@ -1,6 +1,7 @@
 import { evaluateBinaryOperation } from './precision.js';
 import { appendDigitStr, appendDotStr, toggleSignStr } from './digits.js';
 import { createLockManager } from './lockManager.js';
+import { mountExplanation } from './explain.js';
 
 export function mountDualOperandCalculator(options = {}) {
   const {
@@ -50,6 +51,7 @@ export function mountDualOperandCalculator(options = {}) {
     return;
   }
 
+  const explain = mountExplanation(resultValue.parentElement);
   let aStr = '';
   let bStr = '';
   let op = operations[2] ?? '×';
@@ -95,10 +97,11 @@ export function mountDualOperandCalculator(options = {}) {
   }
 
   function refresh() {
-    const { text: resultText } = evaluateBinaryOperation(op, Number(aStr), Number(bStr));
+    const result = evaluateBinaryOperation(op, aStr, bStr);
+    explain(result);
     fieldValues.A.textContent = displayValue(aStr);
     fieldValues.B.textContent = displayValue(bStr);
-    resultValue.textContent = resultText;
+    resultValue.textContent = result.text;
     if (operationValue) {
       operationValue.textContent = op;
     }

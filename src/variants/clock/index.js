@@ -2,6 +2,7 @@ import { evaluateBinaryOperation } from '../shared/precision.js';
 import { appendDigitStr, appendDotStr, toggleSignStr } from '../shared/digits.js';
 import { OPS } from '../shared/ops.js';
 import { createLockManager } from '../shared/lockManager.js';
+import { mountExplanation } from '../shared/explain.js';
 
 const state = {
   a: '0',
@@ -42,6 +43,10 @@ const els = {
     reset: document.querySelector('[data-action="reset"]'),
   },
 };
+
+const explanationHost = document.createElement('div');
+els.fields.A?.parentElement?.before(explanationHost);
+const explain = mountExplanation(explanationHost);
 
 let swiping = false;
 let lastHot = null;
@@ -86,11 +91,6 @@ function setCurrentStr(value) {
   else state.b = value;
 }
 
-function toNum(str) {
-  if (str === '' || str === '-' || str === '.' || str === '-.') return 0;
-  return Number(str);
-}
-
 function render() {
   lock.enforce();
   const op = OPS[state.opIndex];
@@ -105,8 +105,9 @@ function render() {
     els.opToggle.textContent = label;
   }
 
-  const { text } = evaluateBinaryOperation(op, toNum(state.a), toNum(state.b));
-  els.result.textContent = text;
+  const result = evaluateBinaryOperation(op, state.a, state.b);
+  els.result.textContent = result.text;
+  explain(result);
 
   const active = lock.getActive();
   els.fields.A.classList.toggle('is-active', active === 'A');
